@@ -2,7 +2,7 @@
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 pub struct Recording {
     stream: cpal::Stream,
@@ -11,11 +11,25 @@ pub struct Recording {
     pub rate: u32,
 }
 
-/// A stuck audio driver can block opening the microphone for good: wait on another thread,
+/// Runs `job` on one long-lived audio thread. Windows keeps cpal's shared audio objects in the
+/// COM apartment of the thread that made them; a fresh thread per recording left them in a dead
+/// one and the second recording failed with "Cannot change thread mode after it is set".
+fn on_audio_thread(job: impl FnOnce() + Send + 'static) {
+    type Job = Box<dyn FnOnce() + Send>;
+    static TX: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Job>();
+        std::thread::spawn(move || rx.into_iter().for_each(|job| job()));
+        tx
+    });
+    let _ = tx.send(Box::new(job));
+}
+
+/// A stuck audio driver can block opening the microphone for good: wait on the audio thread,
 /// so wspr shows an error instead of freezing.
 pub fn start() -> Result<Recording, String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || drop(tx.send(open())));
+    let (tx, rx) = mpsc::channel();
+    on_audio_thread(move || drop(tx.send(open())));
     rx.recv_timeout(std::time::Duration::from_secs(5))
         .unwrap_or_else(|_| {
             Err("The microphone does not respond. Restarting the computer usually helps.".into())
@@ -83,7 +97,7 @@ impl Recording {
         let samples = std::mem::take(&mut *self.buf.lock().unwrap_or_else(|p| p.into_inner()));
         // Closing can block on a stuck audio driver as well.
         let stream = self.stream;
-        std::thread::spawn(move || drop(stream));
+        on_audio_thread(move || drop(stream));
         samples
     }
 }
