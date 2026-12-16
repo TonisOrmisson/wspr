@@ -26,7 +26,7 @@ No account, no telemetry, one file of ~8-13 MB. You bring your own API key.
    and run it. It installs for your user only (no admin rights) into
    `%LOCALAPPDATA%\Programs\wspr`, adds wspr to the Start menu and, if the box stays checked,
    starts it with Windows. Uninstall from Settings > Apps.
-   The installer is not code-signed, so SmartScreen may warn: "More info" > "Run anyway".
+   Starting with v0.12.5, Windows releases are digitally signed.
 2. On first start the settings window opens. Pick a provider, paste its API key, choose your
    language (or Auto-detect) and, if you like, a different hotkey: click the field and press it.
 

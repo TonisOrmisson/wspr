@@ -1,0 +1,98 @@
+name: Signed release
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a new release after verification
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --release
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Prepare signing tools
+        env:
+          ENDPOINT: ${{ vars.SIGNING_ENDPOINT }}
+          ACCOUNT: ${{ vars.SIGNING_ACCOUNT }}
+          PROFILE_NAME: ${{ vars.SIGNING_PROFILE }}
+        run: |
+          if (!(Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) {
+            choco install nsis -y
+            if ($LASTEXITCODE) { throw 'NSIS installation failed' }
+          }
+          $dir = "$env:RUNNER_TEMP\signing"
+          Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/microsoft.artifactsigning.client/1.0.151/microsoft.artifactsigning.client.1.0.151.nupkg -OutFile "$dir.zip"
+          if ((Get-FileHash "$dir.zip").Hash -ne '35375A4BC4E1102DA729FC3D8D9925F774C3BAAE6B8B7FF6398D948CA9AB0D8A') { throw 'Unexpected signing client checksum' }
+          Expand-Archive "$dir.zip" $dir
+          @{ Endpoint = $env:ENDPOINT; CodeSigningAccountName = $env:ACCOUNT; CertificateProfileName = $env:PROFILE_NAME } | ConvertTo-Json | Set-Content "$dir\metadata.json"
+          $tool = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\signtool.exe' | Sort-Object FullName | Select-Object -Last 1).FullName
+          "SIGNTOOL=$tool" >> $env:GITHUB_ENV
+      - uses: azure/login@8c334a195cbb38e46038007b304988d888bf676a
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Sign and verify application, uninstaller and installer
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          ./installer/sign.ps1 target/release/wspr.exe
+          & 'C:\Program Files (x86)\NSIS\makensis.exe' /DSIGN "/DVERSION=$version" "/DEXE=$PWD\target\release\wspr.exe" installer/wspr.nsi
+          if ($LASTEXITCODE) { throw 'Installer build failed' }
+          Copy-Item target/release/wspr.exe installer/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: installer/*.exe
+          if-no-files-found: error
+  linux:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libxkbcommon-dev libdbus-1-dev
+          cargo build --locked --release
+          cp target/release/wspr wspr-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: wspr-linux-x86_64
+          if-no-files-found: error
+  package:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: |
+          setup=$(ls wspr-setup-*.exe)
+          [[ $setup =~ ^wspr-setup-([0-9]+\.[0-9]+\.[0-9]+)\.exe$ ]]
+          echo "TAG=v${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+          test -s wspr.exe
+          sha256sum "$setup" wspr-linux-x86_64 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --generate-notes wspr-setup-*.exe wspr.exe wspr-linux-x86_64 SHA256SUMS
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

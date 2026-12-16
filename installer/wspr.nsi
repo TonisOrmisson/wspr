@@ -3,6 +3,10 @@
 ; Build: makensis -DVERSION=0.2.0 -DEXE=path\to\wspr.exe installer/wspr.nsi
 
 Unicode true
+!ifdef SIGN
+  !uninstfinalize 'pwsh -NoProfile -File sign.ps1 "%1"' = 0
+  !finalize 'pwsh -NoProfile -File sign.ps1 "%1"' = 0
+!endif
 !ifndef VERSION
   !error "Pass -DVERSION=x.y.z"
 !endif
