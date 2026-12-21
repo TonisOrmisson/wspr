@@ -36,24 +36,55 @@ pub fn start() -> Result<Recording, String> {
         })
 }
 
+#[cfg(any(windows, test))]
+fn recover_activation<T>(
+    result: Result<T, String>,
+    retry: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    // CPAL exposes RPC_E_CHANGED_MODE only in the error message.
+    match result {
+        Err(e) if e.contains("(os error -2147417850)") => {
+            retry().map_err(|e| format!("Microphone endpoint retry failed: {e}"))
+        }
+        other => other,
+    }
+}
+
 fn open() -> Result<Recording, String> {
-    let device = cpal::default_host()
-        .default_input_device()
-        .ok_or("No microphone found")?;
+    let host = cpal::default_host();
+    let device = host.default_input_device().ok_or("No microphone found")?;
+    let result = open_device(&device);
+    #[cfg(windows)]
+    let result = recover_activation(result, || {
+        crate::app::log("Microphone RPC_E_CHANGED_MODE (-2147417850); retrying by endpoint ID");
+        // A specific WASAPI endpoint uses IMMDevice::Activate instead of
+        // repeating the failed ActivateAudioInterfaceAsync call.
+        let id = device.id().map_err(|e| format!("Device ID: {e}"))?;
+        let endpoint = host.device_by_id(&id).ok_or("Microphone disconnected")?;
+        let recording = open_device(&endpoint)?;
+        crate::app::log("Microphone recovered by endpoint ID");
+        Ok(recording)
+    });
+    result
+}
+
+fn open_device(device: &cpal::Device) -> Result<Recording, String> {
     let cfg = device
         .default_input_config()
-        .map_err(|e| format!("Microphone: {e}"))?;
+        .map_err(|e| format!("Microphone configuration: {e}"))?;
     let buf = Arc::new(Mutex::new(Vec::new()));
     let (channels, rate, format) = (cfg.channels(), cfg.sample_rate(), cfg.sample_format());
     let config: cpal::StreamConfig = cfg.into();
     let stream = match format {
-        SampleFormat::F32 => build::<f32>(&device, &config, buf.clone()),
-        SampleFormat::I16 => build::<i16>(&device, &config, buf.clone()),
-        SampleFormat::U16 => build::<u16>(&device, &config, buf.clone()),
-        SampleFormat::I32 => build::<i32>(&device, &config, buf.clone()),
+        SampleFormat::F32 => build::<f32>(device, &config, buf.clone()),
+        SampleFormat::I16 => build::<i16>(device, &config, buf.clone()),
+        SampleFormat::U16 => build::<u16>(device, &config, buf.clone()),
+        SampleFormat::I32 => build::<i32>(device, &config, buf.clone()),
         f => return Err(format!("Unsupported audio format: {f}")),
     }?;
-    stream.play().map_err(|e| format!("Microphone: {e}"))?;
+    stream
+        .play()
+        .map_err(|e| format!("Microphone start: {e}"))?;
     Ok(Recording {
         stream,
         buf,
@@ -82,7 +113,7 @@ where
             |_| {},
             None,
         )
-        .map_err(|e| format!("Microphone: {e}"))
+        .map_err(|e| format!("Microphone stream: {e}"))
 }
 
 impl Recording {
@@ -100,4 +131,13 @@ impl Recording {
         on_audio_thread(move || drop(stream));
         samples
     }
+}
+
+#[test]
+fn retry_only_changed_mode() {
+    let err = "Microphone configuration: Failed to get audio client: (os error -2147417850)";
+    assert_eq!(recover_activation(Err(err.into()), || Ok(42)), Ok(42));
+    assert_eq!(recover_activation(Ok(7), || panic!()), Ok(7));
+    let denied = Err::<(), _>("Access denied".to_string());
+    assert_eq!(recover_activation(denied.clone(), || panic!()), denied);
 }
