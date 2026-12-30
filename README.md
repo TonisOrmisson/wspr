@@ -1,11 +1,22 @@
-# wspr
+# wspr · Offline dictation for Windows and Linux
 
-Minimal dictation for Windows 10/11 and Linux (X11, and Wayland on GNOME and KDE).
-Press a hotkey, speak, then press it again. wspr transcribes the audio and pastes the text at your cursor.
+Press `Ctrl+Shift+Space`, speak, then press it again. wspr pastes your words at the cursor.
 
-New installations start with **TinyASR (local)** selected. Pick a language and click **Download and save**.
-Once the model is ready, dictation works offline without an account or API key.
-Existing installations keep their provider. Switch in **Settings > Provider** at any time.
+**With TinyASR, wspr never sends your audio or transcribed text off your device.**
+Download your language pack once and you can dictate offline, without an account or API key.
+Even if transcription fails, wspr keeps retries local.
+
+[Download wspr](https://github.com/TonisOrmisson/wspr/releases/latest) for
+[Windows 10/11](#setup-on-windows) or [Linux](#setup-on-linux) (X11 or Wayland on GNOME and KDE).
+
+## Get started with TinyASR (recommended)
+
+1. Open **Settings** from the tray menu and select **TinyASR (local)** under **Provider**.
+   New installations already have it selected. Upgrades keep your previous provider.
+2. Choose your **Language**. wspr shows the download size before you start.
+3. Click **Download and save**. Once the model is ready, you can disconnect from the internet and dictate.
+
+OpenAI and OpenRouter are [optional cloud providers](#providers). They receive your audio when you use them.
 
 ## Features
 
@@ -17,7 +28,7 @@ Existing installations keep their provider. Switch in **Settings > Provider** at
 - History of recent transcriptions (10 to 500, or off), one click away in the tray menu. Useful
   when the text went to the wrong place.
 - If a request fails, the recording is kept and can be retried from the tray menu.
-- A log (tray menu > View log) records recordings, transcriptions, errors and updates.
+- The log (tray menu > View log) shows recording duration, transcription time, errors and updates.
 - Updates itself: checks GitHub Releases at start and every hour, verifies the download's
   SHA-256 and installs it silently. It never interrupts a dictation.
 
@@ -28,7 +39,7 @@ Existing installations keep their provider. Switch in **Settings > Provider** at
    `%LOCALAPPDATA%\Programs\wspr`, adds wspr to the Start menu and, if the box stays checked,
    starts it with Windows. Uninstall from Settings > Apps.
    Starting with v0.12.5, Windows releases are digitally signed.
-2. In Settings, choose a language for TinyASR or enter an API key for a cloud provider.
+2. [Set up TinyASR](#get-started-with-tinyasr-recommended) in **Settings**.
    To change the hotkey, click its field and press the new combination.
 
 ## Setup on Linux
@@ -76,13 +87,17 @@ and `gpt-4o-mini-transcribe` on 2027-02-26.
 
 ## Privacy
 
-* TinyASR keeps audio on your device. There is no automatic switch to a cloud provider.
-  Failed local recordings can only be retried in local mode.
+* **TinyASR runs entirely on your device.** wspr never uploads your recordings or transcripts
+  in local mode and never switches to a cloud provider automatically.
+* wspr uses the clipboard to paste text. Your clipboard sync settings and the app you paste into
+  determine whether that text is shared elsewhere.
 * OpenAI and OpenRouter receive audio when you dictate or retry in cloud mode.
 * Settings and history live in `%APPDATA%\wspr\` (Windows) or `~/.config/wspr/` (Linux). API keys
-  are encrypted with Windows DPAPI (readable only by your Windows user) or kept in the Linux keyring. The history is plain text; set it to Off to keep none.
+  are encrypted with Windows DPAPI (readable only by your Windows user) or kept in the Linux keyring.
+  History is plain text. Set **Keep transcriptions** to **Off (keep nothing)** to disable it.
 * The log (`wspr.log`, at most ~512 KB) never contains dictated text or API keys.
-* wspr still checks GitHub Releases for updates in local mode.
+* wspr downloads model files from Hugging Face during setup and checks GitHub Releases for updates.
+  Neither request includes your audio or text.
 
 ## Build
 
