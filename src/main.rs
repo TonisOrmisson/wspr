@@ -7,6 +7,10 @@ mod audio;
 mod history;
 mod hotkey;
 #[cfg(any(windows, target_os = "linux"))]
+mod local;
+#[cfg(any(windows, target_os = "linux"))]
+mod packs;
+#[cfg(any(windows, target_os = "linux"))]
 mod platform;
 #[cfg(any(windows, target_os = "linux"))]
 mod recorder;

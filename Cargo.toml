@@ -1,6 +1,6 @@
 [package]
 name = "wspr"
-version = "0.12.8"
+version = "0.13.0"
 edition = "2024"
 license = "MIT"
 description = "Minimal dictation for Windows and Linux: press a hotkey, speak, the text is pasted."
@@ -17,6 +17,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 cpal = "0.18"
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "clipboard", "x11", "wayland"] }
 enigo = "0.6"
+flate2 = "1"
+tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84" }
 global-hotkey = "0.10"
 open = "5"
 ureq = "3"

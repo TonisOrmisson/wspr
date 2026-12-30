@@ -6,7 +6,7 @@ use std::path::Path;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    /// `stt::PROVIDERS` id: "openai" or "openrouter".
+    /// Cloud provider ID or `stt::LOCAL`.
     pub provider: String,
     /// OpenAI key and model (field names kept from versions with OpenAI only).
     pub api_key_enc: String,
@@ -15,6 +15,7 @@ pub struct Settings {
     pub openrouter_model: String,
     /// Comma-separated ISO-639-1 codes, e.g. "et" or "et,en".
     pub languages: String,
+    pub local_language: String,
     pub hotkey: String,
     /// How many transcriptions to keep; 0 keeps none.
     pub history_size: usize,
@@ -29,6 +30,7 @@ impl Default for Settings {
             openrouter_key_enc: String::new(),
             openrouter_model: String::new(),
             languages: "et".into(),
+            local_language: String::new(),
             hotkey: "Ctrl+Shift+Space".into(),
             history_size: 50,
         }
@@ -37,6 +39,12 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(path: &Path) -> Self {
+        if !path.exists() {
+            return Self {
+                provider: crate::stt::LOCAL.into(),
+                ..Self::default()
+            };
+        }
         std::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
@@ -47,7 +55,7 @@ impl Settings {
         crate::history::write_atomic(path, serde_json::to_string_pretty(self)?.as_bytes())
     }
 
-    pub fn provider_index(&self) -> usize {
+    pub fn provider_index(&self) -> Option<usize> {
         crate::stt::provider_index(&self.provider)
     }
 
@@ -73,6 +81,27 @@ impl Settings {
             (self.openrouter_model, self.openrouter_key_enc) = (model, key_enc);
         } else {
             (self.model, self.api_key_enc) = (model, key_enc);
+        }
+    }
+
+    pub fn retry_file(&self) -> &'static str {
+        if self.provider == crate::stt::LOCAL {
+            "failed-local.wav"
+        } else {
+            "failed.wav"
+        }
+    }
+
+    pub fn description(&self) -> String {
+        if let Some(p) = self.provider_index() {
+            let lang = if self.languages.is_empty() {
+                "auto"
+            } else {
+                &self.languages
+            };
+            format!("{} {}, language {lang}", self.provider, self.model_of(p))
+        } else {
+            format!("{} local, language {}", self.provider, self.local_language)
         }
     }
 
@@ -195,6 +224,25 @@ mod tests {
     }
 
     #[test]
+    fn local_settings_survive_restart_and_isolate_retries() {
+        let path = std::env::temp_dir().join(format!("wspr-settings-{}.json", std::process::id()));
+        let mut s = Settings::load(&path);
+        assert_eq!(s.provider, crate::stt::LOCAL);
+        assert_eq!(s.provider_index(), None);
+        s.local_language = "et".into();
+        s.languages = "en,fr".into();
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), s);
+        std::fs::remove_file(path).unwrap();
+        let local = s.retry_file();
+        for provider in crate::stt::PROVIDERS {
+            s.provider = provider.id.into();
+            assert_ne!(s.retry_file(), local);
+            assert_eq!(s.retry_file(), "failed.wav");
+        }
+    }
+
+    #[test]
     fn languages_and_defaults() {
         let s = Settings {
             languages: " ET, en ,".into(),
@@ -205,7 +253,7 @@ mod tests {
         assert_eq!(partial.model, "whisper-1");
         assert_eq!(partial.languages, "et");
         assert_eq!(partial.history_size, 50);
-        assert_eq!(partial.provider_index(), 0);
+        assert_eq!(partial.provider_index(), Some(0));
         let mut s = Settings::default();
         s.set_provider_values(1, "m".into(), "k".into());
         assert_eq!((s.model_of(1), s.key_enc_of(1)), ("m", "k"));

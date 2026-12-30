@@ -1,10 +1,11 @@
 # wspr
 
-Minimal dictation for Windows 10/11 and Linux (X11, and Wayland on GNOME and KDE). Press a hotkey, speak, press it again: the audio is
-transcribed by OpenAI or by any speech-to-text model on OpenRouter, and the text is pasted where
-your cursor is.
+Minimal dictation for Windows 10/11 and Linux (X11, and Wayland on GNOME and KDE).
+Press a hotkey, speak, then press it again. wspr transcribes the audio and pastes the text at your cursor.
 
-No account, no telemetry, one file of ~8-13 MB. You bring your own API key.
+New installations start with **TinyASR (local)** selected. Pick a language and click **Download and save**.
+Once the model is ready, dictation works offline without an account or API key.
+Existing installations keep their provider. Switch in **Settings > Provider** at any time.
 
 ## Features
 
@@ -27,8 +28,8 @@ No account, no telemetry, one file of ~8-13 MB. You bring your own API key.
    `%LOCALAPPDATA%\Programs\wspr`, adds wspr to the Start menu and, if the box stays checked,
    starts it with Windows. Uninstall from Settings > Apps.
    Starting with v0.12.5, Windows releases are digitally signed.
-2. On first start the settings window opens. Pick a provider, paste its API key, choose your
-   language (or Auto-detect) and, if you like, a different hotkey: click the field and press it.
+2. In Settings, choose a language for TinyASR or enter an API key for a cloud provider.
+   To change the hotkey, click its field and press the new combination.
 
 ## Setup on Linux
 
@@ -58,22 +59,30 @@ a failed request.
 
 | Provider | Default model | Key from |
 |---|---|---|
+| TinyASR (local) | Selected by language | No key required |
 | OpenAI | `gpt-transcribe` | [platform.openai.com](https://platform.openai.com/api-keys) |
 | OpenRouter | none, type a model ID, e.g. `elevenlabs/scribe-v2` | [openrouter.ai](https://openrouter.ai/keys) |
+
+TinyASR uses one language at a time. Saving downloads the selected [language pack](https://huggingface.co/TelegramMessenger/TinyASR)
+and the shared voice activity detector from Hugging Face. The files are verified with SHA-256
+and kept in the settings folder under `models/`. Languages that share a pack reuse the same download.
+For example, Estonian, Finnish and Hungarian share a pack (39.7 MB including the detector).
 
 OpenRouter's speech-to-text models are listed at
 [openrouter.ai/models](https://openrouter.ai/models?output_modalities=transcription).
 The OpenAI model field is editable too.
-Each provider keeps its own key and model. OpenAI shuts down `whisper-1`, `gpt-4o-transcribe`
+Each cloud provider keeps its own key and model. OpenAI shuts down `whisper-1`, `gpt-4o-transcribe`
 and `gpt-4o-mini-transcribe` on 2027-02-26.
 
 ## Privacy
 
-- Audio goes only to the provider you choose, and only while you dictate.
-- Settings and history live in `%APPDATA%\wspr\` (Windows) or `~/.config/wspr/` (Linux). API keys
+* TinyASR keeps audio on your device. There is no automatic switch to a cloud provider.
+  Failed local recordings can only be retried in local mode.
+* OpenAI and OpenRouter receive audio when you dictate or retry in cloud mode.
+* Settings and history live in `%APPDATA%\wspr\` (Windows) or `~/.config/wspr/` (Linux). API keys
   are encrypted with Windows DPAPI (readable only by your Windows user) or kept in the Linux keyring. The history is plain text; set it to Off to keep none.
-- The log (`wspr.log`, at most ~512 KB) never contains dictated text or API keys.
-- The update check is one request per hour to the GitHub API.
+* The log (`wspr.log`, at most ~512 KB) never contains dictated text or API keys.
+* wspr still checks GitHub Releases for updates in local mode.
 
 ## Build
 
@@ -86,4 +95,4 @@ makensis -DVERSION=X.Y.Z -DEXE=path/to/wspr.exe installer/wspr.nsi   # installer
 
 ## License
 
-MIT
+wspr is MIT licensed. See [TinyASR and Silero VAD licenses](res/tinyasr-licenses.txt).

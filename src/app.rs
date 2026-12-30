@@ -7,11 +7,12 @@ use crate::history::{self, Entry};
 use crate::platform::{self, Sound};
 use crate::settings::Settings;
 use crate::settings_view::{Action, Form};
-use crate::{applog, audio, hotkey, recorder, stt, update};
+use crate::{applog, audio, hotkey, local, recorder, stt, update};
 use eframe::egui;
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -32,7 +33,13 @@ const PILL_BG: egui::Color32 = egui::Color32::from_rgb(32, 32, 32);
 const TRANSPARENT: bool = cfg!(target_os = "linux");
 
 /// Result, the audio (kept on failure), request time in ms, and what was sent (for the log).
-type DoneResult = (Result<String, String>, Vec<u8>, u128, String);
+struct DoneResult {
+    result: Result<String, String>,
+    wav: Vec<u8>,
+    ms: u128,
+    label: String,
+    retry_file: &'static str,
+}
 type UpdateResult = (bool, Result<Option<(String, Vec<u8>)>, String>);
 
 enum Msg {
@@ -122,6 +129,7 @@ struct App {
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     settings: Settings,
+    local: Arc<local::Engine>,
     keys: [String; 2],
     history: Vec<Entry>,
     state: State,
@@ -179,6 +187,7 @@ impl App {
             rx,
             history: history::load(&data_path("history.json")),
             settings,
+            local: Arc::default(),
             keys,
             state: State::Idle,
             overlay: Overlay::Hidden,
@@ -225,14 +234,20 @@ impl App {
         if let Some(e) = &hotkey_err {
             app.fail(e.clone());
         }
-        if hotkey_err.is_some() || app.active_key().is_empty() {
+        if hotkey_err.is_some() || app.needs_setup() {
             app.open_settings();
         }
         app
     }
 
-    fn active_key(&self) -> &str {
-        &self.keys[self.settings.provider_index()]
+    fn needs_setup(&self) -> bool {
+        if self.settings.provider == stt::LOCAL {
+            local::missing_bytes(&self.settings.local_language) != Some(0)
+        } else {
+            self.settings
+                .provider_index()
+                .is_none_or(|p| self.keys[p].is_empty())
+        }
     }
 
     fn tooltip(&self) -> String {
@@ -264,7 +279,7 @@ impl App {
 
     /// The tray menu offers Retry only while a failed recording waits.
     fn refresh_menu(&mut self) {
-        let has_retry = data_path("failed.wav").exists();
+        let has_retry = data_path(self.settings.retry_file()).exists();
         if self.menu_has_retry == Some(has_retry) {
             return;
         }
@@ -376,7 +391,7 @@ impl App {
 
     fn toggle(&mut self) {
         match self.state {
-            State::Idle if self.active_key().is_empty() => self.open_settings(),
+            State::Idle if self.needs_setup() => self.open_settings(),
             State::Idle => self.start(),
             State::Recording(_) => self.stop(),
             State::Transcribing => platform::play(Sound::Error),
@@ -423,42 +438,51 @@ impl App {
 
     fn transcribe(&mut self, wav: Vec<u8>) {
         self.state = State::Transcribing;
-        let p = self.settings.provider_index();
-        let provider = &stt::PROVIDERS[p];
-        let (url, key, model, langs) = (
-            provider.url,
-            self.keys[p].clone(),
-            self.settings.model_of(p).to_string(),
-            self.settings.language_list(),
-        );
-        let lang = if langs.is_empty() {
-            "auto".into()
-        } else {
-            langs.join(",")
-        };
-        // 16 kHz mono 16-bit WAV: 32000 bytes per second after the 44-byte header.
+        let settings = self.settings.clone();
+        let cloud = settings.provider_index().map(|p| (p, self.keys[p].clone()));
+        let local = self.local.clone();
         let audio_s = wav.len().saturating_sub(44) as f32 / 32000.0;
-        let label = format!(
-            "{audio_s:.1} s of audio, {} {model}, language {lang}",
-            provider.id
-        );
+        let label = format!("{audio_s:.1} s of audio, {}", settings.description());
         self.set_tray_icon(2);
         self.show(Overlay::Transcribing, None);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let started = Instant::now();
-            let result = stt::transcribe(url, &key, &model, &langs, &wav);
-            let _ = tx.send(Msg::Done((
+            let result = if settings.provider == stt::LOCAL {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    local.transcribe(&settings.local_language, &wav)
+                }))
+                .unwrap_or_else(|_| Err("TinyASR failed to decode the recording".into()))
+            } else if let Some((p, key)) = cloud {
+                stt::transcribe(
+                    stt::PROVIDERS[p].url,
+                    &key,
+                    settings.model_of(p),
+                    &settings.language_list(),
+                    &wav,
+                )
+            } else {
+                Err("Choose a provider".into())
+            };
+            let _ = tx.send(Msg::Done(DoneResult {
                 result,
                 wav,
-                started.elapsed().as_millis(),
+                ms: started.elapsed().as_millis(),
                 label,
-            )));
+                retry_file: settings.retry_file(),
+            }));
             ctx.request_repaint();
         });
     }
 
-    fn on_result(&mut self, (result, wav, ms, label): DoneResult) {
+    fn on_result(&mut self, done: DoneResult) {
+        let DoneResult {
+            result,
+            wav,
+            ms,
+            label,
+            retry_file,
+        } = done;
         self.state = State::Idle;
         self.set_tray_icon(0);
         // Request time right after the timestamp, so the log is easy to split into columns.
@@ -475,7 +499,7 @@ impl App {
                 Some(Duration::from_millis(2500)),
             ),
             Ok(text) => {
-                let _ = std::fs::remove_file(data_path("failed.wav"));
+                let _ = std::fs::remove_file(data_path(retry_file));
                 let saved = self.add_history(&text);
                 match (self.paste(&text), saved) {
                     (Err(e), _) => self.fail(e),
@@ -495,7 +519,7 @@ impl App {
             }
             Err(e) => {
                 // Keep the audio so the dictation is not lost; the tray menu offers a retry.
-                let kept = history::write_atomic(&data_path("failed.wav"), &wav).is_ok();
+                let kept = history::write_atomic(&data_path(retry_file), &wav).is_ok();
                 self.fail(if kept {
                     format!("{e}. You can retry from the tray menu.")
                 } else {
@@ -552,10 +576,10 @@ impl App {
         if !matches!(self.state, State::Idle) {
             return platform::play(Sound::Error);
         }
-        if self.active_key().is_empty() {
+        if self.needs_setup() {
             return self.open_settings();
         }
-        match std::fs::read(data_path("failed.wav")) {
+        match std::fs::read(data_path(self.settings.retry_file())) {
             Ok(wav) => {
                 log("Retrying the failed recording");
                 self.transcribe(wav)
@@ -585,48 +609,56 @@ impl App {
         }
     }
 
-    fn save_settings(&mut self, form: &Form) -> Result<(), String> {
+    fn save_settings(
+        &mut self,
+        form: &Form,
+        engine: Option<Arc<local::Engine>>,
+    ) -> Result<(), String> {
         let mut new = form.to_settings();
         hotkey::parse(&new.hotkey)?;
-        let p = form.provider;
-        if new.model_of(p).is_empty() {
-            return Err("Enter a model name".into());
-        }
-        // OpenRouter also lists text-to-speech and chat models; catch those before the first dictation.
-        // If the model list cannot be fetched (offline), the model is accepted as typed.
-        if stt::PROVIDERS[p].id == "openrouter"
-            && let Some(models) = stt::openrouter_stt_models()
-            && !models.iter().any(|m| m == new.model_of(p))
-        {
-            let examples: Vec<&str> = models.iter().take(6).map(String::as_str).collect();
-            return Err(format!(
-                "\"{}\" is not a speech-to-text model on OpenRouter. Some that are: {}",
-                new.model_of(p),
-                examples.join(", ")
-            ));
+        if let Some(p) = new.provider_index() {
+            if new.model_of(p).is_empty() {
+                return Err("Enter a model name".into());
+            }
+            // OpenRouter also lists text-to-speech and chat models; catch those before the first dictation.
+            // If the model list cannot be fetched (offline), the model is accepted as typed.
+            if stt::PROVIDERS[p].id == "openrouter"
+                && let Some(models) = stt::openrouter_stt_models()
+                && !models.iter().any(|m| m == new.model_of(p))
+            {
+                let examples: Vec<&str> = models.iter().take(6).map(String::as_str).collect();
+                return Err(format!(
+                    "\"{}\" is not a speech-to-text model on OpenRouter. Some that are: {}",
+                    new.model_of(p),
+                    examples.join(", ")
+                ));
+            }
+        } else if new.provider != stt::LOCAL || engine.is_none() {
+            return Err("Choose a provider".into());
         }
         let keys = form.keys.clone().map(|k| k.trim().to_string());
         for (i, key) in keys.iter().enumerate() {
             let model = new.model_of(i).to_string();
-            new.set_provider_values(i, model, platform::save_key(stt::PROVIDERS[i].id, key)?);
+            let encrypted = if key == &self.keys[i] {
+                self.settings.key_enc_of(i).to_string()
+            } else {
+                platform::save_key(stt::PROVIDERS[i].id, key)?
+            };
+            new.set_provider_values(i, model, encrypted);
         }
         new.save(&data_path("settings.json"))
             .map_err(|e| format!("Could not save settings: {e}"))?;
         log(format!(
-            "Settings saved: provider {}, model {}, language {}, hotkey {}, history {}",
-            stt::PROVIDERS[p].id,
-            new.model_of(p),
-            if new.languages.is_empty() {
-                "auto"
-            } else {
-                &new.languages
-            },
+            "Settings saved: {}, hotkey {}, history {}",
+            new.description(),
             new.hotkey,
             new.history_size
         ));
         self.history.truncate(new.history_size);
+        self.local = engine.unwrap_or_default();
         self.settings = new;
         self.keys = keys;
+        self.refresh_menu();
         self.trim_history()?;
         if let Some(tray) = &self.tray {
             let _ = tray.set_tooltip(Some(self.tooltip()));
@@ -926,7 +958,7 @@ impl App {
             .with_title("wspr settings")
             .with_app_id("wspr")
             .with_icon(window_icon())
-            .with_inner_size([520.0, 260.0])
+            .with_inner_size([520.0, 300.0])
             .with_resizable(false);
         let action = ui.ctx().show_viewport_immediate(
             egui::ViewportId::from_hash_of("settings"),
@@ -944,17 +976,38 @@ impl App {
         match action {
             Action::None => self.form = Some(form),
             Action::Cancel => self.close_settings(),
+            Action::Licenses => {
+                let path = data_path("tinyasr-licenses.txt");
+                match std::fs::write(&path, include_bytes!("../res/tinyasr-licenses.txt")) {
+                    Ok(()) => open_file(&path),
+                    Err(e) => form.error = Some(format!("Could not open licenses: {e}")),
+                }
+                self.form = Some(form);
+            }
             Action::ViewHistory => {
                 self.open_history();
                 self.form = Some(form);
             }
-            Action::Save => match self.save_settings(&form) {
-                Ok(()) => self.form = None,
-                Err(e) => {
+            Action::Save if form.provider == stt::LOCAL => {
+                if let Err(e) = hotkey::parse(&form.hotkey) {
+                    form.error = Some(e);
+                } else if crate::packs::pack(&form.local_language).is_none() {
+                    form.error = Some("Choose a TinyASR language".into());
+                } else {
+                    form.prepare(self.ctx.clone());
+                }
+                self.form = Some(form);
+            }
+            Action::Save | Action::Prepared(_) => {
+                let engine = match action {
+                    Action::Prepared(engine) => Some(engine),
+                    _ => None,
+                };
+                if let Err(e) = self.save_settings(&form, engine) {
                     form.error = Some(e);
                     self.form = Some(form);
                 }
-            },
+            }
         }
     }
 }

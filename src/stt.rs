@@ -11,7 +11,9 @@ pub struct Provider {
     pub model_hint: &'static str,
 }
 
-/// Index 0 is the default. Settings store per-provider keys and models by this order.
+pub const LOCAL: &str = "tinyasr";
+
+/// Cloud providers. Settings store per-provider keys and models by this order.
 pub const PROVIDERS: &[Provider] = &[
     Provider {
         id: "openai",
@@ -37,8 +39,8 @@ pub const PROVIDERS: &[Provider] = &[
     },
 ];
 
-pub fn provider_index(id: &str) -> usize {
-    PROVIDERS.iter().position(|p| p.id == id).unwrap_or(0)
+pub fn provider_index(id: &str) -> Option<usize> {
+    PROVIDERS.iter().position(|p| p.id == id)
 }
 
 /// Model IDs from OpenRouter's model list (`/api/v1/models?output_modalities=transcription`).
@@ -181,8 +183,9 @@ mod tests {
         let b = body_str("elevenlabs/scribe-v2", &["et"]);
         assert!(b.contains("name=\"language\"\r\n\r\net\r\n"));
         assert!(!b.contains("languages[]"));
-        assert_eq!(provider_index("openrouter"), 1);
-        assert_eq!(provider_index("unknown"), 0);
+        assert_eq!(provider_index("openrouter"), Some(1));
+        assert_eq!(provider_index("unknown"), None);
+        assert_eq!(provider_index(LOCAL), None);
     }
 
     #[test]
